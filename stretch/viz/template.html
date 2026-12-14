@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sim2Real đêm mưa</title>
+<meta name="claude:search" content="Trang trực quan tương tác cho lab dữ liệu tổng hợp và Sim-to-Real: chiếu đặc trưng 32 chiều xuống 2D để xem dữ liệu mô phỏng được căn về dữ liệu thật, dữ liệu AI sinh bị lọc ra sao, và kéo thanh tỷ lệ trộn alpha để thấy đánh đổi giữa recall đêm mưa và F1 ban ngày. Gồm biểu đồ tán xạ có hoạt ảnh, phễu lọc và biểu đồ đường.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf2);--mute:light-dark(#5d6170,#a3a7b8);--line:light-dark(#e3e5ec,#262838);--panel:light-dark(#f4f5f9,#151726);--acc:light-dark(#1d2bd8,#8d97ff);
+--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);--gray:light-dark(#c9ccd6,#3a3d52)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:Spectral,Georgia,serif;font-weight:600;line-height:1.05;margin:0 0 12px}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(26px,3.4vw,36px)}
+p{margin:0 0 12px;max-width:68ch}.mute{color:var(--mute)}
+.kpis{display:flex;flex-wrap:wrap;gap:12px 40px;margin:20px 0 0}
+.kpi b{display:block;font:600 clamp(28px,3.6vw,40px)/1.1 Spectral,Georgia,serif}.kpi b em{font-style:normal;color:var(--acc)}
+.kpi span{color:var(--mute);font-size:14px}
+.stage{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px;align-items:start;margin-top:20px}
+@media(max-width:820px){.stage{grid-template-columns:minmax(0,1fr)}}
+.plot{position:relative;background:var(--panel);border-radius:8px}
+canvas{display:block;width:100%;height:clamp(300px,52vw,520px)}
+.tip{position:absolute;pointer-events:none;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px;display:none;white-space:nowrap;box-shadow:0 4px 14px rgb(0 0 0/.12)}
+.steps{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;margin:10px 0 0}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:0}
+.rows{display:grid;gap:8px;margin-top:14px}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.2em;gap:10px;align-items:center;font-size:14px}
+.bar{height:14px;background:var(--line);border-radius:0 4px 4px 0;overflow:hidden}
+.bar div{height:100%;background:var(--gray);border-radius:0 4px 4px 0}
+.row.on .bar div{background:var(--acc)}.row.on{font-weight:600}
+.row .v{text-align:end;font-variant-numeric:tabular-nums}
+.sub{font-size:14px;color:var(--mute);margin:14px 0 4px}
+.panel{background:var(--panel)}
+.two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px;margin-top:18px}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+svg{display:block;width:100%;overflow:visible}
+input[type=range]{width:100%;height:44px;accent-color:var(--acc)}
+.read{font-size:15px}.read b{font-variant-numeric:tabular-nums}
+.bad{color:var(--s2);font-weight:600}
+.pair{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 10px;font-size:14px;align-items:center;margin-top:10px}
+.pair .bar{height:12px}.pair .h div{background:var(--s1)}.pair .l div{background:var(--s2)}
+footer{font-size:14px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Dữ liệu sinh đưa recall đêm mưa từ 0.60 lên 0.93</h1>
+<p class="mute">Lab Day 27, data riêng của MSHV 2A202603785. Không có render 3D: mỗi chấm là một vector đặc trưng 32 chiều, được chiếu xuống 2D. Trục ngang là hướng phân biệt người/không người trên đêm mưa thật.</p>
+<div class="kpis" id="kpis"></div>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>Căn dữ liệu mô phỏng về đúng chỗ của dữ liệu thật</h2>
+<p>Bấm từng bước. Các chấm sim di chuyển theo phép biến đổi thật mà <code>apply_targeted_dr</code> đã áp lên chúng. Nền xám là log đêm mưa thật.</p>
+<div class="stage">
+<div><div class="plot"><canvas id="cv" aria-label="Biểu đồ tán xạ 2D của đặc trưng"></canvas><div class="tip" id="tip"></div></div>
+<div class="legend" id="lg"></div></div>
+<div>
+<div class="steps" id="steps"></div>
+<p id="cap"></p>
+<div class="sub" id="rowsT"></div>
+<div class="rows" id="rows"></div>
+</div>
+</div>
+</div></section>
+
+<section class="band panel"><div class="wrap">
+<h2>Trộn quá tay thì ban ngày trả giá</h2>
+<p>Kéo tỷ lệ dữ liệu tổng hợp α (tổng trọng số huấn luyện giữ nguyên). Đường gạch là ranh giới bảo vệ F1 ban ngày (tụt tối đa 4 điểm). Đường xám là điểm đo trên tập test có lẫn ảnh sinh: nó luôn khuyên tăng α.</p>
+<div class="two">
+<div><svg id="ch" height="320" role="img" aria-label="Recall đêm mưa và F1 ban ngày theo alpha"></svg>
+<div class="legend" id="lg2"></div></div>
+<div>
+<label for="al" class="sub">α = <b id="alv"></b></label>
+<input type="range" id="al" min="0" max="6" step="1" value="3">
+<div class="read" id="rd"></div>
+</div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Chia val theo khung làm đêm mưa trông khỏe hơn thật</h2>
+<p>Recall của det-v1 theo từng lát cắt. Khi chia theo khung, mọi cảnh ở val đều đã xuất hiện lúc train, nên đêm mưa được thổi phồng +0.31.</p>
+<div class="legend"><span><i style="background:var(--s1)"></i>Chia theo cảnh (trung thực)</span><span><i style="background:var(--s2)"></i>Chia theo khung (rò rỉ)</span></div>
+<div id="leak"></div>
+</div></section>
+
+<footer class="band panel"><div class="wrap mute">Số liệu lấy từ <code>results/*.json</code> do <code>python run.py all</code> sinh ra; toạ độ 2D do <code>stretch/viz_export.py</code> tính.</div></footer>
+
+<script>
+{
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const f2 = v => v.toFixed(2), f3 = v => v.toFixed(3);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const ab = D.cp4.ablation, sw = D.cp5.sweep, sel = D.cp5.selection;
+const best = sw.find(r => r.alpha === sel.selected_alpha);
+$('kpis').innerHTML = [
+  [`${f2(sw[0].night_rain_recall)} → <em>${f2(best.night_rain_recall)}</em>`, `recall đêm mưa, α = ${sel.selected_alpha}`],
+  [`${f3(sw[0].day_clear_f1)} → ${f3(best.day_clear_f1)}`, 'F1 ban ngày (nhóm bảo vệ)'],
+  [`${D.cp3.raw_total} → ${D.cp3.after_dedup_decontam}`, 'mẫu AI sinh còn lại sau lọc'],
+].map(([b, s]) => `<div class="kpi"><b>${b}</b><span>${s}</span></div>`).join('');
+
+/* ---------- scatter ---------- */
+const P = (xy, y) => xy.map((p, i) => ({x: p[0], y: p[1], c: y[i]}));
+const real = P(D.real.xy, D.real.y), unl = D.unl.map(p => ({x: p[0], y: p[1]}));
+const bg = real.concat(unl);
+const simPos = {raw: D.sim.raw, wide: D.sim.wide, tgt: D.sim.tgt};
+const gen = P(D.gen.xy, D.gen.fate);
+const cls = ['--s2', '--s1'];  // 0 = không người, 1 = có người
+const fateC = ['--s1', '--s2', '--s3'];
+const fateN = ['Giữ lại', 'Loại: nhãn ảo giác', 'Loại: trùng lặp / rò rỉ val'];
+const confRow = (k, lab) => ({k, lab, v: ab[k].night_rain_recall, d: ab[k].day_clear_f1});
+const V = [
+  {id: 'real', name: 'Log thật', cap: 'Đêm mưa thật ở tập val: hai lớp tách nhau theo trục ngang. det-v1 chỉ thấy 12 khung kiểu này lúc train, nên recall đêm mưa chỉ đạt 0.60.', on: 'real_only'},
+  {id: 'raw', name: 'Sim thô', cap: 'Sim render nhãn sạch 100 % nhưng lệch thang đo và dịch tâm (khoảng cách L2 ≈ ' + f2(D.cp4.gap_stats_summary.mean_l2_gap) + '), lại không có sensor rớt tín hiệu. Học trên đây thì cả ban ngày cũng sập.', on: 'raw_sim'},
+  {id: 'wide', name: 'Wide DR', cap: 'Thêm nhiễu thật rộng (rớt 78 %, jitter ±340 %): đám mây phủ lên dữ liệu thật nhưng hai lớp trộn lẫn vào nhau, tín hiệu gần như mất hết.', on: 'wide_dr'},
+  {id: 'tgt', name: 'Targeted DR', cap: 'Chuẩn hoá từng kênh về thống kê của log thật chưa gán nhãn, rồi rớt tín hiệu đúng ' + Math.round(D.cp4.gap_stats_summary.dropout_p * 100) + ' %. Sim nằm đúng chỗ dữ liệu thật mà hai lớp vẫn tách nhau.', on: 'targeted_dr'},
+  {id: 'gen', name: 'Data AI sinh', cap: 'Ảo giác "thiếu vật" và "vật ma" mang nhãn ngược với đặc trưng, nên chúng nằm lệch sang phía của lớp kia. Bộ lọc dùng detector độc lập để loại chúng; dedup thì loại bản sao và mẫu chép từ val.'},
+];
+const cv = $('cv'), ctx = cv.getContext('2d');
+let cur = 0, from = null, t = 1, raf = 0;
+
+function pts(v) {
+  if (v.id === 'real') return real.map(p => ({...p, col: cls[p.c]}));
+  if (v.id === 'gen') return gen.map((p, i) => ({...p, col: fateC[p.c], f: true, lab: D.gen.y[i]}));
+  return simPos[v.id].map((p, i) => ({x: p[0], y: p[1], c: D.sim.y[i], col: cls[D.sim.y[i]], s: true}));
+}
+function range(list) {
+  const xs = list.map(p => p.x), ys = list.map(p => p.y);
+  const a = Math.min(...xs), b = Math.max(...xs), c = Math.min(...ys), d = Math.max(...ys);
+  const px = (b - a) * .06 + .3, py = (d - c) * .08 + .3;
+  return [a - px, b + px, c - py, d + py];
+}
+const ranges = V.map(v => range(bg.concat(pts(v))));
+let drawn = [];
+function draw() {
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  cv.width = r.width * dpr; cv.height = r.height * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = r.width, H = r.height, e = t < 1 ? t * t * (3 - 2 * t) : 1;
+  const R0 = from === null ? ranges[cur] : ranges[from], R1 = ranges[cur];
+  const [x0, x1, y0, y1] = R0.map((v, i) => v + (R1[i] - v) * e);
+  const X = x => (x - x0) / (x1 - x0) * W, Y = y => H - (y - y0) / (y1 - y0) * H;
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = css('--line'); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(0), H); ctx.stroke();
+  ctx.fillStyle = css('--mute'); ctx.font = '13px Inter, sans-serif';
+  ctx.fillText('← giống "không người"', 8, H - 10);
+  const rt = 'giống "có người" →'; ctx.fillText(rt, W - ctx.measureText(rt).width - 8, H - 10);
+  ctx.fillStyle = css('--gray');
+  for (const p of bg) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 3, 0, 7); ctx.fill(); }
+  const v = V[cur], now = pts(v);
+  const prevV = from === null ? null : V[from];
+  const moving = prevV && ['raw', 'wide', 'tgt'].includes(prevV.id) && ['raw', 'wide', 'tgt'].includes(v.id);
+  const prev = moving ? simPos[prevV.id] : null;
+  const ring = css('--panel'), cols = {};
+  drawn = [];
+  ctx.globalAlpha = moving ? 1 : e;
+  for (let i = 0; i < now.length; i++) {
+    const p = now[i];
+    const x = prev ? prev[i][0] + (p.x - prev[i][0]) * e : p.x, y = prev ? prev[i][1] + (p.y - prev[i][1]) * e : p.y;
+    const sx = X(x), sy = Y(y);
+    if (sx < -10 || sx > W + 10) continue;
+    ctx.fillStyle = cols[p.col] ||= css(p.col);
+    ctx.strokeStyle = ring; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(sx, sy, 4.2, 0, 7); ctx.fill(); ctx.stroke();
+    drawn.push({sx, sy, p});
+  }
+  ctx.globalAlpha = 1;
+}
+function go(i) {
+  if (i === cur) return;
+  from = cur; cur = i; t = reduce ? 1 : 0;
+  cancelAnimationFrame(raf);
+  const t0 = performance.now();
+  const step = n => { t = reduce ? 1 : Math.min(1, (n - t0) / 900); draw(); if (t < 1) raf = requestAnimationFrame(step); else from = null; };
+  raf = requestAnimationFrame(step);
+  ui();
+}
+function ui() {
+  const v = V[cur];
+  $('steps').innerHTML = V.map((s, i) => `<button type="button" id="st-${s.id}" data-i="${i}" aria-pressed="${i === cur}">${s.name}</button>`).join('');
+  $('cap').textContent = v.cap;
+  const lg = v.id === 'gen' ? fateN.map((n, i) => [fateC[i], n]) : [['--s1', 'Có người'], ['--s2', 'Không người']];
+  $('lg').innerHTML = lg.map(([c, n]) => `<span><i style="background:var(${c})"></i>${n}</span>`).join('') + '<span><i style="background:var(--gray)"></i>Log đêm mưa thật</span>';
+  if (v.id === 'gen') {
+    const F = D.cp3, mx = F.raw_total;
+    $('rowsT').textContent = 'Phễu lọc data AI sinh (số mẫu)';
+    $('rows').innerHTML = [['Ban đầu', F.raw_total], ['Qua label trust', F.after_label_trust], ['Qua dedup/rò rỉ', F.after_dedup_decontam], ['Ngân sách 140', F.after_informative_budget]]
+      .map(([n, k], i) => `<div class="row${i === 2 ? ' on' : ''}"><span>${n}</span><div class="bar"><div style="width:${k / mx * 100}%"></div></div><span class="v">${k}</span></div>`).join('');
+  } else {
+    const rows = [confRow('real_only', 'Chỉ data thật'), confRow('raw_sim', '+ Sim thô'), confRow('wide_dr', '+ Wide DR'), confRow('targeted_dr', '+ Targeted DR')];
+    $('rowsT').textContent = 'Recall đêm mưa trên val thật (30 % ngân sách là sim)';
+    $('rows').innerHTML = rows.map(r => `<div class="row${r.k === v.on ? ' on' : ''}"><span>${r.lab}</span><div class="bar"><div style="width:${r.v * 100}%"></div></div><span class="v">${f2(r.v)}</span></div>`).join('')
+      + `<p class="sub">F1 ban ngày ở cấu hình này: <b>${f3(ab[v.on].day_clear_f1)}</b></p>`;
+  }
+}
+$('steps').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) go(+b.dataset.i); });
+document.addEventListener('keydown', ev => {
+  if (ev.target.tagName === 'INPUT') return;
+  if (ev.key === 'ArrowRight' && document.activeElement?.closest('#steps')) go(Math.min(V.length - 1, cur + 1));
+  if (ev.key === 'ArrowLeft' && document.activeElement?.closest('#steps')) go(Math.max(0, cur - 1));
+});
+const tip = $('tip');
+cv.addEventListener('mousemove', ev => {
+  const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let bst = null, bd = 144;
+  for (const d of drawn) { const q = (d.sx - mx) ** 2 + (d.sy - my) ** 2; if (q < bd) { bd = q; bst = d; } }
+  if (!bst) { tip.style.display = 'none'; return; }
+  const p = bst.p;
+  const txt = p.f ? `Mẫu AI sinh · nhãn ${p.lab ? 'có người' : 'không người'} · ${fateN[p.c]}` : `${p.s ? 'Sim' : 'Thật'} · ${p.c ? 'có người' : 'không người'}`;
+  tip.textContent = txt; tip.style.display = 'block';
+  tip.style.left = Math.min(mx + 12, r.width - tip.offsetWidth - 4) + 'px'; tip.style.top = (my + 12) + 'px';
+});
+cv.addEventListener('mouseleave', () => tip.style.display = 'none');
+const cvObs = new ResizeObserver(draw); cvObs.observe(cv);
+ui();
+
+/* ---------- alpha chart ---------- */
+const S = [
+  {k: 'night_rain_recall', n: 'Recall đêm mưa (val thật)', c: '--s1'},
+  {k: 'day_clear_f1', n: 'F1 ban ngày (val thật)', c: '--s2'},
+  {k: 'corrupted_synth_test_recall', n: 'Recall trên test lẫn ảnh sinh', c: '--mute', dash: '2 4'},
+];
+$('lg2').innerHTML = S.map(s => `<span><i style="background:var(${s.c})"></i>${s.n}</span>`).join('');
+const svg = $('ch'), al = $('al');
+function chart() {
+  const W = svg.clientWidth, H = 320, L = 40, Rm = 16, T = 12, B = 34;
+  const xs = sw.map(r => r.alpha), X = a => L + a / .85 * (W - L - Rm), Y = v => T + (1 - (v - .5) / .52) * (H - T - B);
+  const i = +al.value, a = sw[i];
+  let g = '';
+  for (const v of [.5, .6, .7, .8, .9, 1]) g += `<line x1="${L}" x2="${W - Rm}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="13" fill="var(--mute)">${v.toFixed(1)}</text>`;
+  for (const x of xs) g += `<text x="${X(x)}" y="${H - 10}" text-anchor="middle" font-size="13" fill="var(--mute)">${x}</text>`;
+  const rej = sel.rejected_alphas.length ? Math.min(...sel.rejected_alphas) : null;
+  if (rej !== null) {
+    const x0 = (X(rej) + X(xs[xs.indexOf(rej) - 1])) / 2;
+    g += `<rect x="${x0}" y="${T}" width="${W - Rm - x0}" height="${H - T - B}" fill="var(--s2)" opacity=".07"/><text x="${W - Rm - 4}" y="${T + 16}" text-anchor="end" font-size="13" fill="var(--mute)">bị loại</text>`;
+  }
+  g += `<line x1="${L}" x2="${W - Rm}" y1="${Y(sel.min_allowed_day_clear_f1)}" y2="${Y(sel.min_allowed_day_clear_f1)}" stroke="var(--s2)" stroke-dasharray="6 4"/>`;
+  g += `<line x1="${X(a.alpha)}" x2="${X(a.alpha)}" y1="${T}" y2="${H - B}" stroke="var(--ink)" opacity=".35"/>`;
+  for (const s of S) {
+    g += `<polyline fill="none" stroke="var(${s.c})" stroke-width="2" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} points="${sw.map(r => X(r.alpha) + ',' + Y(r[s.k])).join(' ')}"/>`;
+    g += `<circle cx="${X(a.alpha)}" cy="${Y(a[s.k])}" r="5" fill="var(${s.c})" stroke="var(--panel)" stroke-width="2"/>`;
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = g;
+  $('alv').textContent = a.alpha;
+  const ok = sel.eligible_alphas.includes(a.alpha), chosen = a.alpha === sel.selected_alpha;
+  $('rd').innerHTML = `<p>Recall đêm mưa: <b>${f3(a.night_rain_recall)}</b><br>F1 ban ngày: <b>${f3(a.day_clear_f1)}</b> (ngưỡng ${f3(sel.min_allowed_day_clear_f1)})<br>Recall day_occluded: <b>${f3(a.day_occluded_recall)}</b><br>ECE: <b>${f3(a.ece)}</b><br>Test lẫn ảnh sinh: <b>${f3(a.corrupted_synth_test_recall)}</b></p>`
+    + `<p>${chosen ? '<b>α* được chọn</b>: recall đêm mưa cao nhất mà vẫn giữ được ban ngày.' : ok ? 'Hợp lệ nhưng recall đêm mưa thấp hơn α* = ' + sel.selected_alpha + '.' : '<span class="bad">Bị loại</span>: F1 ban ngày tụt quá 4 điểm. Mô hình đang quên nhóm cũ.'}</p>`;
+}
+al.addEventListener('input', chart);
+const chObs = new ResizeObserver(chart); chObs.observe(svg);
+
+/* ---------- leak bars ---------- */
+const h = D.cp1.honest_split_metrics, l = D.cp1.leaky_split_metrics;
+const nm = {day_clear: 'Ngày quang', day_occluded: 'Ngày bị che', night_clear: 'Đêm quang', night_rain: 'Đêm mưa'};
+$('leak').innerHTML = Object.keys(nm).map(k => `<div class="pair"><span>${nm[k]}</span><div><div class="bar h"><div style="width:${h[k] * 100}%"></div></div><div class="bar l" style="margin-top:4px"><div style="width:${l[k] * 100}%"></div></div><div class="mute">${f2(h[k])} → ${f2(l[k])}${k === 'night_rain' ? ' · thổi phồng +' + f2(l[k] - h[k]) : ''}</div></div></div>`).join('');
+}
+</script>
+</body>
+</html>

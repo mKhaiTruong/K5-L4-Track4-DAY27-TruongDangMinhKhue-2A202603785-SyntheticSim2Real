@@ -199,29 +199,114 @@ def build_v2_recipe(
         - Bảo vệ `day_clear` F1 không tụt quá ngưỡng,
         - Giữ sai số hiệu chuẩn `ECE` thấp (không đoán quá tự tin sai lệch).
     """
-    # V0 (baseline): đúng pipeline chuẩn CP2 -> CP3 -> CP4 -> quét alpha -> chọn alpha* -> hiệu chuẩn ngưỡng
+    # Công thức V3 (thắng trên bench stretch/bench_recipe.py: 11 kịch bản khắc nghiệt x 2 bộ seed,
+    # mean 95.9 % vs 82.7 % của pipeline chuẩn; xem submission/STRETCH.md):
+    #   1. Làm sạch gen (label trust + decontam/dedup), sanitize sim, Targeted DR với 3 seed (đa dạng hoá sim).
+    #   2. Chọn (alpha, threshold) CÙNG LÚC bằng grouped-CV trên val thật, tối đa đúng thang chấm phát hành
+    #      (NR F1, phạt tụt DC F1 có biên an toàn 0.01, phạt ECE). Nhóm = "pseudo-scene" khôi phục bằng mutual-kNN.
+    #   3. Huấn luyện cuối trên train + TOÀN BỘ val thật (val có ~10x số khung đêm mưa thật so với train).
     from lib.model import train_detector_head
-    from starter import audit, curation, label_trust, sim_adapt
+    from starter import curation, label_trust, sim_adapt
 
-    trust_keep, _ = label_trust.filter_label_trust(gen_pack)
-    gen_keep, _ = curation.dedup_and_decontaminate(gen_pack["emb"], trust_keep, real_val_X)
+    Xtr = np.asarray(real_train_X, dtype=float); ytr = np.asarray(real_train_y).astype(int).ravel()
+    Xva = np.asarray(real_val_X, dtype=float); yva = np.asarray(real_val_y).astype(int).ravel()
+    slva = np.asarray(real_val_slices).astype(int).ravel()
+
+    tk, _ = label_trust.filter_label_trust(gen_pack)
+    gk, _ = curation.dedup_and_decontaminate(gen_pack["emb"], tk, Xva)
     csX, csy, _ = sim_adapt.sanitize_sim_pool(sim_embs, sim_labels)
-    gs = sim_adapt.estimate_real_gap(csX, real_unlabeled_nr)
-    sim_dr = sim_adapt.apply_targeted_dr(csX, gs, seed=12)
-    cur_X = np.vstack([gen_pack["emb"][gen_keep], sim_dr])
-    cur_y = np.concatenate([gen_pack["label"][gen_keep], csy])
+    parts_X, parts_y = [np.repeat(np.asarray(gen_pack["emb"], float)[gk], 3, axis=0)], [np.repeat(gen_pack["label"][gk], 3)]
+    if len(csy) > 0:
+        gs = sim_adapt.estimate_real_gap(csX, real_unlabeled_nr)
+        for s in (12, 13, 14):
+            parts_X.append(sim_adapt.apply_targeted_dr(csX, gs, seed=s)); parts_y.append(csy)
+    cX = np.vstack(parts_X) if sum(len(y) for y in parts_y) else np.zeros((0, Xtr.shape[1]))
+    cy = np.concatenate(parts_y).astype(int)
 
-    rows, heads = [], {}
+    p_base = train_detector_head(Xtr, ytr).predict_proba(Xva)
+    base_dc = _f1(yva[slva == 0], (p_base[slva == 0] >= 0.5).astype(int))
+
+    n_folds = 5
+    fold = _group_folds(_pseudo_scenes(Xva, yva, slva), slva, n_folds)
+    ths = np.round(np.arange(0.20, 0.801, 0.025), 3)
+    best = None
     for a in (0.0, 0.10, 0.20, 0.30, 0.45, 0.65, 0.85):
-        Xm, ym, wm = make_same_budget_mix(real_train_X, real_train_y, cur_X, cur_y, a)
-        h = train_detector_head(Xm, ym, wm)
-        heads[a] = h
-        sm = audit.slice_metrics(real_val_y, h.predict_proba(real_val_X), real_val_slices)
-        rows.append({"alpha": a,
-                     "day_clear_f1": sm["per_slice"]["day_clear"]["f1"],
-                     "day_clear_recall": sm["per_slice"]["day_clear"]["recall"],
-                     "night_rain_recall": sm["per_slice"]["night_rain"]["recall"]})
-    a_star = select_mix_ratio(rows, max_day_drop=0.04)["selected_alpha"]
-    head = heads[a_star]
-    cal = calibrate_decision_threshold(real_val_y, head.predict_proba(real_val_X), real_val_slices, max_day_fpr=0.05)
-    return {"w": head.w.copy(), "b": float(head.b), "threshold": float(cal["threshold"])}
+        oof = np.zeros(len(yva))
+        for f in range(n_folds):
+            te = fold == f
+            if not te.any():
+                continue
+            rX = np.vstack([Xtr, Xva[~te]]); ry = np.concatenate([ytr, yva[~te]])
+            oof[te] = train_detector_head(*make_same_budget_mix(rX, ry, cX, cy, a)).predict_proba(Xva[te])
+        for th in ths:
+            s = _release_proxy(yva, slva, oof, th, base_dc, margin=0.01) - 1e-3 * abs(th - 0.5)
+            if best is None or s > best[0] + 1e-12:
+                best = (s, a, float(th))
+    _, a_star, th_star = best
+    head = train_detector_head(*make_same_budget_mix(np.vstack([Xtr, Xva]), np.concatenate([ytr, yva]), cX, cy, a_star))
+    return {"w": head.w.copy(), "b": float(head.b), "threshold": th_star}
+
+
+# ---------------- helper cho build_v2_recipe ----------------
+def _f1(y: np.ndarray, pred: np.ndarray) -> float:
+    tp = int(np.sum((y == 1) & (pred == 1))); fp = int(np.sum((y == 0) & (pred == 1))); fn = int(np.sum((y == 1) & (pred == 0)))
+    pr = tp / (tp + fp) if tp + fp else 0.0
+    rc = tp / (tp + fn) if tp + fn else 0.0
+    return float(2 * pr * rc / (pr + rc)) if pr + rc else 0.0
+
+
+def _release_proxy(y, sl, p, th, base_dc, margin=0.0) -> float:
+    """Thang chấm phát hành: NR F1 (0.55..0.93) - phạt tụt DC F1 (x12, biên an toàn `margin`) - phạt ECE > 0.06 (x5)."""
+    dc, nr = sl == 0, sl == 3
+    nr_s = float(np.clip((_f1(y[nr], (p[nr] >= th).astype(int)) - 0.55) / 0.38, 0.0, 1.0))
+    dc_pen = max(0.0, (base_dc - 0.025 + margin) - _f1(y[dc], (p[dc] >= th).astype(int))) * 12.0
+    ece_pen = max(0.0, expected_calibration_error(y, p) - 0.06) * 5.0
+    return nr_s - dc_pen - ece_pen
+
+
+def _pseudo_scenes(X, y, sl, k: int = 5) -> np.ndarray:
+    """Khôi phục nhóm cảnh trong val (không có scene_id) để CV không rò rỉ cảnh:
+    trừ mean theo (slice, label) -> cosine trên phần dư (nền cảnh) -> đồ thị mutual-kNN -> thành phần liên thông."""
+    from starter.curation import cosine_sim_matrix
+
+    X = np.asarray(X, float); Z = X.copy()
+    for s in np.unique(sl):
+        for c in np.unique(y):
+            g = (sl == s) & (y == c)
+            if g.any():
+                Z[g] -= X[g].mean(axis=0)
+    n = len(X)
+    if n <= 1:
+        return np.zeros(n, int)
+    S = cosine_sim_matrix(Z, Z)
+    S = np.where((sl[:, None] == sl[None, :]) & (y[:, None] == y[None, :]), S, -9.0)
+    np.fill_diagonal(S, -9.0)
+    kk = min(k, n - 1)
+    nn = np.argsort(-S, axis=1)[:, :kk]
+    A = np.zeros(S.shape, bool)
+    A[np.repeat(np.arange(n), kk), nn.ravel()] = True
+    A &= A.T
+    A &= S > -9.0
+    lab = -np.ones(n, int); c = 0
+    for i in range(n):
+        if lab[i] >= 0:
+            continue
+        stack = [i]; lab[i] = c
+        while stack:
+            j = stack.pop()
+            for q in np.flatnonzero(A[j] & (lab < 0)):
+                lab[q] = c; stack.append(q)
+        c += 1
+    return lab
+
+
+def _group_folds(groups, sl, n_folds: int = 5, seed: int = 0) -> np.ndarray:
+    """Gán nhóm vào fold, phân tầng theo slice (cân tải theo số mẫu, nhóm lớn trước)."""
+    rng = np.random.default_rng(seed)
+    fold = np.zeros(len(groups), int)
+    for s in np.unique(sl):
+        gs = rng.permutation(np.unique(groups[sl == s]))
+        load = np.zeros(n_folds)
+        for g in sorted(gs, key=lambda g: -np.sum(groups == g)):
+            f = int(np.argmin(load)); fold[groups == g] = f; load[f] += np.sum(groups == g)
+    return fold

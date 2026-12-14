@@ -156,3 +156,23 @@ def v3_cv_multidr(Xtr, ytr, sltr, Xva, yva, slva, unl, G, sX, sy):
 
 
 ALL = ["v_current", "v1_joint", "v2_cv_trainval", "v3_cv_multidr"]
+
+
+def v0_pipeline(Xtr, ytr, sltr, Xva, yva, slva, unl, G, sX, sy):
+    """V0 (baseline): pipeline chuẩn CP2->CP5 (select_mix_ratio max_day_drop=0.04 + calibrate_decision_threshold)."""
+    from starter import audit
+    from starter.mixing import calibrate_decision_threshold, select_mix_ratio
+    cX, cy = curated_pool(G, sX, sy, Xva, unl)
+    rows, heads = [], {}
+    for a in ALPHAS:
+        h = train_detector_head(*make_same_budget_mix(Xtr, ytr, cX, cy, a)); heads[a] = h
+        sm = audit.slice_metrics(yva, h.predict_proba(Xva), slva)
+        rows.append({"alpha": a, "day_clear_f1": sm["per_slice"]["day_clear"]["f1"],
+                     "day_clear_recall": sm["per_slice"]["day_clear"]["recall"],
+                     "night_rain_recall": sm["per_slice"]["night_rain"]["recall"]})
+    h = heads[select_mix_ratio(rows, max_day_drop=0.04)["selected_alpha"]]
+    cal = calibrate_decision_threshold(yva, h.predict_proba(Xva), slva, max_day_fpr=0.05)
+    return {"w": h.w, "b": h.b, "threshold": float(cal["threshold"])}
+
+
+ALL = ["v0_pipeline", "v1_joint", "v2_cv_trainval", "v3_cv_multidr", "v_current"]

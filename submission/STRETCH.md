@@ -48,3 +48,7 @@ Phát hiện chính:
 3. DR đa seed làm recipe ổn định hơn trên bộ seed thứ hai (worst 70.6 → 82.5 %).
 
 `v3` được đưa vào `starter/mixing.py::build_v2_recipe`. Preview công khai (P1, P2) đạt 15/15.
+
+## Thêm · Trực quan hoá 2D (`stretch/viz_export.py`, `stretch/viz/index.html`)
+
+Chiếu đặc trưng 32 chiều xuống 2D: trục ngang là hướng phân biệt lớp trên đêm mưa thật, trục dọc là PC1 của phần còn lại. Trang này cho xem sim thô / wide DR / targeted DR so với log thật, các mẫu AI sinh bị lọc, và đường cong trộn α. Mở trực tiếp `stretch/viz/index.html` trong trình duyệt; chạy lại `python stretch/viz_export.py` nếu `results/` thay đổi.
